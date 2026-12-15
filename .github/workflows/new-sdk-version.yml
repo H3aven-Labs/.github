@@ -4,6 +4,10 @@ name: Release New SDK Version
 on:
   workflow_call:
     inputs:
+      sdk_repository:
+        description: "SDK repository name within the caller's organization"
+        required: false
+        type: string
       version_bump:
         description: "Type of version bump"
         required: false
@@ -100,10 +104,10 @@ jobs:
         run: yarn generate:openapi:docs
 
       # Step 5: Checkout the corresponding SDK repository
-      - name: Checkout ${{ github.event.repository.name }}-sdk
+      - name: Checkout the SDK repository
         uses: actions/checkout@v3
         with:
-          repository: ${{ github.repository_owner }}/${{ github.event.repository.name }}-sdk
+          repository: ${{ env.SDK_REPO }}
           token: ${{ secrets.H3_NPM_TOKEN }}
           path: sdk
 
@@ -185,7 +189,6 @@ jobs:
         working-directory: sdk
         env:
           GH_TOKEN: ${{ secrets.H3_NPM_TOKEN }}
-          SDK_REPO: ${{ github.repository_owner }}/${{ github.event.repository.name }}-sdk
         run: |
           pr_url=$(gh pr list -R "$SDK_REPO" --head "$sdk_branch" --state open --json url -q '.[0].url')
           if [ -z "$pr_url" ]; then
@@ -228,8 +231,6 @@ jobs:
       - name: Tag and notify
         if: inputs.auto_merge == 'true'
         working-directory: sdk
-        env:
-          SDK_REPO: ${{ github.repository_owner }}/${{ github.event.repository.name }}-sdk
         run: |
           git fetch -q origin main
           git tag -f "v${{ env.new_version }}" FETCH_HEAD
