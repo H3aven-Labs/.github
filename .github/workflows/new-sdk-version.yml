@@ -103,6 +103,19 @@ jobs:
       - name: Generate OpenAPI Docs
         run: yarn generate:openapi:docs
 
+      - name: Resolve SDK repository
+        env:
+          SDK_OVERRIDE: ${{ inputs.sdk_repository }}
+        run: |
+          if [[ -z "$SDK_OVERRIDE" ]]; then
+            echo "SDK_REPO=$GITHUB_REPOSITORY-sdk" >> "$GITHUB_ENV"
+          elif [[ "$SDK_OVERRIDE" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]]; then
+            echo "SDK_REPO=$GITHUB_REPOSITORY_OWNER/$SDK_OVERRIDE" >> "$GITHUB_ENV"
+          else
+            echo "::error::Expected a repository name within the caller's organization"
+            exit 1
+          fi
+
       # Step 5: Checkout the corresponding SDK repository
       - name: Checkout the SDK repository
         uses: actions/checkout@v3
