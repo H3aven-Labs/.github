@@ -46,18 +46,31 @@ jobs:
       group: sdk-release-${{ github.repository }}
       cancel-in-progress: false
 
+    env:
+      # Only the four benchmarked service/SDK pairs use the Bun build.
+      USE_BUN: >-
+        ${{ !inputs.sdk_repository && inputs.openapi_format == 'yml' &&
+            contains(fromJSON('["h3-api-gateway","h3-consensus-services","h3-upload","h3-users"]'),
+                     github.event.repository.name) }}
+
     steps:
       - name: Checkout ${{ github.event.repository.name }}
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
 
       - name: Enable Corepack and prepare correct Yarn version
         run: |
           corepack enable
           corepack prepare yarn@4.9.1 --activate
 
-      - uses: actions/setup-node@v3
+      - name: Set up Bun
+        if: env.USE_BUN == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          node-version: "22.19.0"
+          bun-version: "1.5.0"
 
       - name: Create NPMRC
         run: |
@@ -101,7 +114,17 @@ jobs:
 
       # Step 4: Generate OpenAPI documentation
       - name: Generate OpenAPI Docs
-        run: yarn generate:openapi:docs
+        run: |
+          # Users relies on Node export order to resolve the login schemas.
+          if [[ "$USE_BUN" != true || "${GITHUB_REPOSITORY##*/}" == h3-users ]]; then
+            yarn generate:openapi:docs
+          else
+            if [[ "${GITHUB_REPOSITORY##*/}" == h3-consensus-services ]]; then
+              yarn prisma:generate:pglite
+              export NODE_ENV=SDK_GEN DB_TYPE=postgresql
+            fi
+            bun --env-file=.env bin/openapi.ts
+          fi
 
       - name: Resolve SDK repository
         env:
@@ -118,7 +141,7 @@ jobs:
 
       # Step 5: Checkout the corresponding SDK repository
       - name: Checkout the SDK repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           repository: ${{ env.SDK_REPO }}
           token: ${{ secrets.H3_NPM_TOKEN }}
@@ -181,7 +204,20 @@ jobs:
             printf 'nodeLinker: node-modules\n' > .yarnrc.yml
           fi
           yarn install
-          yarn build-sdk
+          if [[ "$USE_BUN" != true ]]; then
+            yarn build-sdk
+            exit 0
+          fi
+
+          rm -rf client dist
+          mkdir client
+          bun node_modules/.bin/oazapfts --optimistic openapi-docs.yml client/index.ts
+          bun bin/valibot.js
+          bun esbuild.config.js
+          bun node_modules/.bin/tsc --emitDeclarationOnly
+          for file in dist/{index,valibot}.{js,d.ts}; do
+            test -s "$file" || { echo "::error::Missing SDK output $file"; exit 1; }
+          done
 
       # Step 9: Commit, open the release PR and merge it
       - name: Commit and Push to SDK
@@ -239,7 +275,17 @@ jobs:
         env:
           GITHUB_NPM_TOKEN: ${{ secrets.H3_NPM_TOKEN }}
           YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
-        run: npm publish
+        run: |
+          # Reuse the verified build only while the sole publish hook is the
+          # duplicate build. Preserve npm's lifecycle if a new hook is added.
+          if [[ "$USE_BUN" == true ]] && jq -e '
+            .scripts | with_entries(select(.key | test("^(prepublish|prepare|preprepare|postprepare|prepublishOnly|prepack|postpack|publish|postpublish)$")))
+            == {"prepublishOnly":"npm run build-sdk && yarn build-js"}
+          ' package.json >/dev/null; then
+            npm publish --ignore-scripts
+          else
+            npm publish
+          fi
 
       - name: Tag and notify
         if: inputs.auto_merge == 'true'
@@ -258,7 +304,7 @@ jobs:
       # Step 10: Checkout the docs repository
       - name: Checkout docs repository
         if: inputs.update_docs
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/docs
           token: ${{ secrets.H3_NPM_TOKEN }}
